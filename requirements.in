@@ -28,7 +28,7 @@ platformdirs
 # 2026-09-29) : une version mineure du commun n'oblige plus à republier
 # l'application ; c'est le verrou, version exacte et empreinte, qui fixe ce
 # qui est installé. 0.7 : tuiles, le téléchargement WMTS commun.
-nico579-commons>=0.7.0,<1
+nico579-commons>=0.7.1,<1
 
 # Linux : l'icône parle le protocole StatusNotifierItem par D-Bus quand le
 # bureau a un hôte (GNOME avec l'extension AppIndicator, KDE), faute de quoi
