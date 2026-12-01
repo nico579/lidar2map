@@ -1022,9 +1022,9 @@ multivolumefile==0.2.3 \
     # via
     #   -c requirements.txt
     #   py7zr
-nico579-commons==0.7.0 \
-    --hash=sha256:36a4325cc037910a8ac6d0d45b4a369bf78d91e1470384f2d9326366b947f3c4 \
-    --hash=sha256:70fe0ebd1d576a6dfe9896cabb2f1f818b40333f5e28a9eeb853423b59e85cea
+nico579-commons==0.7.1 \
+    --hash=sha256:bfbcc6d9558bc34ce1839ffc44fa9c5da1e9f303730456159e8d4e2d393ffee5 \
+    --hash=sha256:fb961ddadcc92d94bc7bd5a430cbd085f5f31302180eb18923ede3b684a11c25
     # via
     #   -c requirements.txt
     #   -r requirements.in
