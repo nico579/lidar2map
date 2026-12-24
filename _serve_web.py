@@ -4,8 +4,8 @@ Tout le serveur (provenance des requêtes, routes /api/*, fichiers statiques,
 réponses JSON, écoute sur l'hôte de confiance) est dans
 nico579_commons.serveweb, le même pour les quatre applications. Ce qui reste
 ici est propre à lidar2map : le nom de sa variable d'environnement de proxy
-local, et la lecture des paramètres des quatre routes GET qui en prennent
-(usage, autocomplete-ville, projets, browse-dir).
+local, et la lecture des paramètres des cinq routes GET qui en prennent
+(usage, autocomplete-ville, projets, browse-dir, poll-log).
 """
 
 from nico579_commons import serveweb
@@ -37,6 +37,11 @@ def _arguments_browse_dir(requete: dict) -> tuple:
             _premier(requete, "mode"))
 
 
+def _arguments_poll_log(requete: dict) -> tuple:
+    lus = _premier(requete, "lus")
+    return _premier(requete, "run"), int(lus) if lus.isdecimal() else 0
+
+
 class Handler(serveweb.Handler):
     variable_proxy_local = "LIDAR2MAP_TRUSTED_LOOPBACK_PROXY"
     arguments_get = {
@@ -44,4 +49,5 @@ class Handler(serveweb.Handler):
         "autocomplete-ville": _arguments_autocomplete_ville,
         "projets": _arguments_projets,
         "browse-dir": _arguments_browse_dir,
+        "poll-log": _arguments_poll_log,
     }

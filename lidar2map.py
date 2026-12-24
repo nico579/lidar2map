@@ -726,7 +726,6 @@ if len(sys.argv) > 1 and sys.argv[1] in ("--remote-cli", "--remote-gui"):
         _relaunch.append("--remote-gui")
         sys.exit(_remote_tool.cli_main(_remote_argv, relaunch=_relaunch))
 
-import queue
 import shutil
 import argparse
 import threading
@@ -740,6 +739,7 @@ import urllib.request
 import urllib.parse
 import urllib.error
 import platform
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import _smoketest as _smoketest_impl
@@ -927,7 +927,7 @@ _HTTP_UA = "lidar2map/1.0 (IGN WMTS/WMS)"
 # ET par le check de mise à jour du GUI (Api.check_update). Le bump de
 # release se fait ICI, nulle part ailleurs (fini les 3 chaînes argparse à
 # synchroniser).
-VERSION      = "1.63.7"
+VERSION      = "1.63.8"
 VERSION_DATE = "2026-09"
 
 
@@ -5464,6 +5464,11 @@ def _ecrire_pref(cle: str, valeur) -> bool:
         return False
 
 
+# Champs du formulaire qui portent une clé d'API : ni dans l'historique, ni
+# rendus à une page rechargée.
+_CFG_SECRETS = ("apikey", "lidar_apikey")
+
+
 def _sauver_historique(cfg: dict, duree_s: int, dossier_resultat: str = "",
                        run_id: str = "", statut: str = "ok"):
     """
@@ -5484,7 +5489,7 @@ def _sauver_historique(cfg: dict, duree_s: int, dossier_resultat: str = "",
     # Ne jamais persister de clé API en clair dans historique.json (le cfg GUI
     # porte des champs apikey/lidar_apikey ; l'argv peut en contenir aussi).
     cfg = dict(cfg or {})
-    for _sk in ("apikey", "lidar_apikey"):
+    for _sk in _CFG_SECRETS:
         if cfg.get(_sk):
             cfg[_sk] = "***"
     if cfg.get("argv"):
@@ -6189,7 +6194,7 @@ def main_serve_gui():
     - ici actif par défaut, --no-browser pour le désactiver). Seul mode GUI :
     pywebview a été retiré (plus d'import webview/PyQt6/QtWebEngine nulle
     part). Une seule instance d'Api pour toute la durée du process : launch/
-    stop/poll_log partagent son état (subprocess en cours, queue de log)."""
+    stop/poll_log partagent son état (subprocess en cours, journal)."""
     parser = _construire_parser_serve_gui()
     args = parser.parse_args()
 
@@ -6617,6 +6622,17 @@ def _api_get_usage(cfg=None):
     ]}
 
 
+# Chemin fictif, au-dessus des racines : la liste des lecteurs de Windows.
+LECTEURS = "lecteurs:"
+
+
+def _lecteurs_windows() -> list:
+    """« C:\\ », « D:\\ »..., sans interroger les disques : certains dorment, ou sont en réseau."""
+    import ctypes
+    presents = ctypes.windll.kernel32.GetLogicalDrives()
+    return [f"{chr(65 + rang)}:\\" for rang in range(26) if presents >> rang & 1]
+
+
 def _api_browse_dir(path: str = "", kind: str = "", exts=None, mode: str = "") -> dict:
     """Navigateur de dossiers côté serveur : remplace le sélecteur natif
     pywebview (retiré) - un navigateur ne peut pas parcourir le disque du
@@ -6628,11 +6644,16 @@ def _api_browse_dir(path: str = "", kind: str = "", exts=None, mode: str = "") -
     travail plutôt qu'une erreur : c'est une navigation, pas une action
     destructive, un repli silencieux vaut mieux qu'un blocage.
 
+    Sous Windows, la racine d'un disque a pour parent la liste des lecteurs
+    (path=LECTEURS) : sans elle, on ne quittait pas le disque de départ.
+
     mode='file' (pick_file) : les fichiers sont listés en plus des
     sous-dossiers, filtrés par exts s'il y en a, tous montrés sinon (ex.
     une identité SSH n'a pas d'extension fixe). mode='dir' ou absent
     (pick_dir) : seuls les dossiers sont listés, jamais les fichiers,
     quel que soit exts."""
+    if path == LECTEURS and WINDOWS:
+        return {"path": "", "parent": None, "dirs": _lecteurs_windows(), "files": []}
     racines = {"cache": DOSSIER_CACHE, "production": DOSSIER_PRODUCTION,
                "output": DOSSIER_TRAVAIL / "Projets"}
     base = Path(path).expanduser() if path else racines.get(kind, DOSSIER_TRAVAIL)
@@ -6656,7 +6677,8 @@ def _api_browse_dir(path: str = "", kind: str = "", exts=None, mode: str = "") -
                 fichiers.append(entree.name)
     except OSError:
         pass
-    parent = str(base.parent) if base.parent != base else None
+    parent = (str(base.parent) if base.parent != base
+              else LECTEURS if WINDOWS else None)
     return {"path": str(base), "parent": parent, "dirs": dossiers, "files": fichiers}
 
 
@@ -6706,6 +6728,44 @@ def _classify_err(line: str) -> bool:
     )
 
 
+class JournalDuTraitement:
+    """Ce que le dernier traitement a imprimé, gardé pour toutes les pages.
+
+    Jusqu'à la 1.63.7, c'était une file que la première page venue vidait en
+    la lisant : rechargée en plein traitement, une page n'y retrouvait rien.
+    Chaque élément porte maintenant un numéro ; la page dit quel traitement
+    elle suit et le dernier numéro reçu, et reçoit la suite."""
+
+    # Autant que le panneau de la page (finaliserLog, gui/app.js) : ce qui
+    # précède n'y serait plus affiché.
+    TAILLE = 5000
+
+    def __init__(self):
+        self._verrou = threading.Lock()
+        self.commencer("")
+
+    def commencer(self, run: str):
+        with self._verrou:
+            self._run, self._dernier = run, 0
+            self._elements = deque(maxlen=self.TAILLE)   # (numéro, élément)
+
+    def put(self, element: dict):
+        with self._verrou:
+            # Une progression efface la précédente, comme le \r d'un terminal :
+            # un téléchargement en émet des milliers, la page en affiche une.
+            if "pct" in element and self._elements and "pct" in self._elements[-1][1]:
+                self._elements.pop()
+            self._dernier += 1
+            self._elements.append((self._dernier, element))
+
+    def suite(self, run: str = "", lus: int = 0) -> dict:
+        """Les éléments d'après le numéro `lus`, ou tous si la page en suivait un autre."""
+        with self._verrou:
+            depuis = lus if run == self._run else 0
+            return {"run": self._run, "lus": self._dernier,
+                    "items": [e for numero, e in self._elements if numero > depuis]}
+
+
 class Api:
     """Logique de pilotage d'un run lidar2map (subprocess, log, historique,
     partage LAN...), consommée par les routes de main_serve_gui() (--serve-gui).
@@ -6714,7 +6774,7 @@ class Api:
 
     def __init__(self):
         self._process   = None
-        self._log_queue = queue.Queue()
+        self._journal   = JournalDuTraitement()
         self._done      = False
         self._retcode   = None
         # Lock pour les attributs partagés entre le thread d'écoute du
@@ -7364,9 +7424,7 @@ class Api:
                 self._result_dir = str(Path(cfg["dossier"]))
             else:
                 self._result_dir = str(base / nom_slug / _type_dir.get(t, t)) if nom_slug else str(base)
-        while not self._log_queue.empty():
-            try: self._log_queue.get_nowait()
-            except queue.Empty: break
+        self._journal.commencer(self._hist_run_id)
 
         # ── Création SYNCHRONE du subprocess ─────────────────────────────
         # Faite ici (avant de lancer le thread lecteur) pour que _process
@@ -7374,7 +7432,7 @@ class Api:
         # alors proc.poll() vivant et est rejeté. Tant que Popen n'a pas
         # retourné, c'est _launching (posé plus haut, sous verrou) qui
         # fait barrage.
-        self._log_queue.put(
+        self._journal.put(
             {"line": "$ " + _rediger_secrets(
                 " ".join(str(c) for c in cmd)) + "\n\n",
              "tag": "dim"})
@@ -7414,7 +7472,7 @@ class Api:
             # Échec du spawn (binaire introuvable, argv trop long...) :
             # remonter l'erreur tout de suite ET lever le drapeau, sinon
             # _launching resterait True et bloquerait tout lancement futur.
-            self._log_queue.put({"line": f"\nError: {e}\n", "tag": "err"})
+            self._journal.put({"line": f"\nError: {e}\n", "tag": "err"})
             with self._lock:
                 self._retcode = -1
             self._done = True
@@ -7475,8 +7533,8 @@ class Api:
                         self._tail_lines.append(texte.strip())
                         if len(self._tail_lines) > 10:
                             self._tail_lines.pop(0)
-                    self._log_queue.put({"line": texte + "\n",
-                                         "tag": "err" if is_err else "ok"})
+                    self._journal.put({"line": texte + "\n",
+                                       "tag": "err" if is_err else "ok"})
 
                 # Reset des buffers de diagnostic (init dans __init__).
                 # Lock pour cohérence avec poll_log / get_last_error.
@@ -7503,8 +7561,8 @@ class Api:
                                 continue
                             m = pct_re.search(buf)
                             if m and buf.strip():
-                                self._log_queue.put({"pct": int(m.group(1)),
-                                                     "label": buf.strip()})
+                                self._journal.put({"pct": int(m.group(1)),
+                                                   "label": buf.strip()})
                             # Repaint sans % : remplacé par le suivant,
                             # comme sur un terminal (pas de concaténation).
                             buf = ""
@@ -7548,18 +7606,16 @@ class Api:
                     pass
 
                 sym = "✓" if self._retcode == 0 else "✗"
-                self._log_queue.put({"line": f"\n{sym} Terminé (code {self._retcode})\n",
-                                     "tag": "ok" if self._retcode == 0 else "err"})
+                self._journal.put({"line": f"\n{sym} Terminé (code {self._retcode})\n",
+                                   "tag": "ok" if self._retcode == 0 else "err"})
                 # Si échec : préparer le message modal récapitulatif.
                 # Priorité 1 : lignes marquées comme "ERREUR" (si détectées).
                 # Priorité 2 : 10 dernières lignes non-vides (fallback générique
                 # pour les cas où sys.exit(1) suit un print() libre que le filtre
                 # n'a pas reconnu comme erreur).
-                # On le stocke à la fois dans la queue ET sur l'instance :
+                # On le stocke à la fois dans le journal ET sur l'instance :
                 # get_last_error() peut ainsi le relire séparément, une fois
-                # done=True constaté, sans dépendre d'un item de poll_log
-                # encore présent dans la queue (déjà consommé, ou perdu si
-                # pris entre deux polls).
+                # done=True constaté, sans dépendre d'un item de poll_log.
                 with self._lock:
                     self._modal_error_msg = ""
                     if self._retcode != 0:
@@ -7581,13 +7637,13 @@ class Api:
                     else:
                         _modal_payload = None
                 if _modal_payload is not None:
-                    self._log_queue.put(_modal_payload)
+                    self._journal.put(_modal_payload)
                 # Marquer la durée pour la sauvegarde historique (faite
                 # dans poll_log). Mesuré dans tous les cas — y compris
                 # échec — pour que l'entrée 'ko' soit horodatée correctement.
                 self._duree_run = int(time.time() - getattr(self, "_t_launch", time.time()))
             except Exception as e:
-                self._log_queue.put({"line": f"\nError: {e}\n", "tag": "err"})
+                self._journal.put({"line": f"\nError: {e}\n", "tag": "err"})
                 with self._lock:
                     self._retcode = -1
             finally:
@@ -7595,7 +7651,7 @@ class Api:
 
         self._reader_t = threading.Thread(target=run, daemon=True)
         self._reader_t.start()
-        return {"cmd": " ".join(str(c) for c in cmd)}
+        return {"cmd": " ".join(str(c) for c in cmd), "run": self._hist_run_id}
 
     def _stop_remote_run(self, purge_remote=False):
         """Arrête le calcul VM associé au subprocess de surveillance."""
@@ -7624,15 +7680,15 @@ class Api:
                     controller.purge_remote(state)
                     purged = True
             if stopped:
-                self._log_queue.put({
+                self._journal.put({
                     "line": "\n⚠ Traitement arrêté sur la VM.\n", "tag": "err"
                 })
             else:
-                self._log_queue.put({
+                self._journal.put({
                     "line": "\n⚠ Aucun traitement actif sur la VM.\n", "tag": "err"
                 })
             if purged:
-                self._log_queue.put({
+                self._journal.put({
                     "line": "⚠ Fichiers de la session supprimés sur la VM.\n",
                     "tag": "err",
                 })
@@ -7641,7 +7697,7 @@ class Api:
             # argparse lève SystemExit (BaseException) si une session saisie
             # dans le GUI est invalide ; la convertir en erreur du bridge.
             message = str(exc) or exc.__class__.__name__
-            self._log_queue.put({
+            self._journal.put({
                 "line": "\n✗ Arrêt sur la VM impossible : {}\n".format(message),
                 "tag": "err",
             })
@@ -7673,7 +7729,7 @@ class Api:
         if not (proc and proc.poll() is None):
             return remote_result
         self._stop_t = time.time()   # lu par launch() : relance = escalade immédiate
-        self._log_queue.put(
+        self._journal.put(
             {"line": f"\n⚠ Stop requested - graceful, forced after {_STOP_GRACE_S} s\n",
              "tag": "err"})
         doux_ok = False
@@ -7693,7 +7749,7 @@ class Api:
             except subprocess.TimeoutExpired:
                 pass
             self._kill_tree(proc)
-            self._log_queue.put({"line": "\n⚠ Forced stop\n", "tag": "err"})
+            self._journal.put({"line": "\n⚠ Forced stop\n", "tag": "err"})
         threading.Thread(target=_escalade, daemon=True).start()
         return remote_result
 
@@ -7733,8 +7789,7 @@ class Api:
         """Retourne le message d'erreur du dernier run (ou chaîne vide).
 
         Permet au JS de récupérer ce message **après** avoir constaté
-        que `done=True && code!=0`, sans dépendre d'un item de poll_log
-        encore présent dans la queue à ce moment-là.
+        que `done=True && code!=0`, sans dépendre d'un item de poll_log.
 
         Lecture sous lock pour voir un snapshot cohérent (msg + retcode
         écrits ensemble dans run()).
@@ -7745,27 +7800,29 @@ class Api:
                 "retcode": getattr(self, "_retcode", 0) or 0,
             }
 
-    def poll_log(self):
-        # _done lu AVANT de vider la file : le thread lecteur pose ses
-        # dernières lignes (« Terminé (code N) », erreur finale) puis
-        # _done=True. Lu après, un _done posé entre la vidange et la lecture
-        # renvoyait done=True sans ces lignes, et le JS arrête de sonder dès
-        # done : elles étaient perdues. Lu avant, done=True garantit que
-        # tout ce qui précède est déjà dans la file.
+    def poll_log(self, run="", lus=0):
+        """État du traitement et suite de son journal, pour une page.
+
+        run, lus : le traitement que la page suit et le dernier numéro
+        qu'elle en a reçu (voir JournalDuTraitement). Une page rechargée n'en
+        suit aucun : elle reçoit tout le journal, et les réglages du lancement."""
+        # _done lu AVANT le journal : le thread lecteur pose ses dernières
+        # lignes (« Terminé (code N) », erreur finale) puis _done=True. Lu
+        # après, un _done posé entre les deux lectures renvoyait done=True
+        # sans ces lignes, et le JS arrête de sonder dès done : elles étaient
+        # perdues. Lu avant, done=True garantit que tout ce qui précède est
+        # déjà dans le journal.
         done = self._done
-        items = []
-        try:
-            while True:
-                items.append(self._log_queue.get_nowait())
-        except queue.Empty:
-            pass
         # Sauvegarde finale de l'historique côté GUI (thread-safe via
         # poll_log). MET À JOUR l'entrée 'en cours' créée par le subprocess
         # via le même run_id (env LIDAR2MAP_HIST_RUN_ID). Sauvegarde sur
         # succès ET échec : sans ça, un crash du pipeline laissait l'entrée
         # 'en cours' indéfiniment.
-        if done and not getattr(self, "_hist_saved", False):
-            self._hist_saved = True
+        with self._lock:   # deux pages peuvent voir la fin au même instant
+            premiere_fin = done and not getattr(self, "_hist_saved", False)
+            if premiere_fin:
+                self._hist_saved = True
+        if premiere_fin:
             try:
                 _duree  = getattr(self, "_duree_run", 0) or \
                           int(time.time() - getattr(self, "_t_launch", time.time()))
@@ -7778,14 +7835,27 @@ class Api:
                     run_id=getattr(self, "_hist_run_id", ""),
                     statut=_statut,
                 )
-                items.append({"line": f"  History saved: {_HISTORIQUE_PATH}\n",
-                              "tag": "ok"})
+                self._journal.put({"line": f"  History saved: {_HISTORIQUE_PATH}\n",
+                                   "tag": "ok"})
             except Exception as _he:
-                items.append({"line": f"  History error: {_he}\n", "tag": "err"})
+                self._journal.put({"line": f"  History error: {_he}\n", "tag": "err"})
 
-        result_dir = getattr(self, "_result_dir", None) if (done and self._retcode == 0) else None
-        return {"items": items, "done": done, "code": self._retcode,
-                "result_dir": result_dir}
+        reponse = self._journal.suite(run, lus)
+        reponse.update({
+            "done": done,
+            "code": self._retcode,
+            # Dossier à ouvrir : donné à la seule première page qui voit la
+            # fin, sinon deux onglets l'ouvriraient deux fois.
+            "result_dir": (getattr(self, "_result_dir", None)
+                           if premiere_fin and self._retcode == 0 else None),
+            "running": bool(reponse["run"]) and not done,
+            # Arrêt demandé : la fin qui vient n'est pas un échec.
+            "stopping": self._stop_t is not None,
+        })
+        if run != reponse["run"]:
+            cfg = getattr(self, "_cfg_launch", {})
+            reponse["cfg"] = {cle: cfg[cle] for cle in cfg if cle not in _CFG_SECRETS}
+        return reponse
 
 
 def _normaliser_argv_valeurs_negatives():

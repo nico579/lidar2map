@@ -176,9 +176,10 @@ un sélecteur manuel.
 
 Par défaut, le serveur n’écoute que sur cette machine (`127.0.0.1`) et n’accepte
 que ses requêtes, plus celles de l’hôte de confiance s’il est défini (voir
-2.5) ; il n’y a ni compte ni mot de passe. Fermer l’onglet du
+2.5) ; il n’y a ni compte ni mot de passe. Fermer ou recharger l’onglet du
 navigateur n’arrête ni le serveur ni un traitement en cours : rouvrez la page
-depuis l’icône de la zone de notification ou à la même adresse.
+depuis l’icône de la zone de notification ou à la même adresse, et elle en
+reprend le suivi, avec son journal et son bouton « Arrêter ».
 
 ### 2.2 Configurer le premier traitement
 
@@ -293,6 +294,8 @@ recommencer.
 
 `＋ File` mémorise plusieurs zones configurées. `Lancer la file` les traite sans
 surveillance et l’échec d’un élément n’empêche pas le lancement des suivants.
+La file vit dans la page : après un rechargement, le traitement en cours est
+repris, mais les éléments encore en attente sont à ajouter de nouveau.
 
 Les grandes zones peuvent aussi être découpées ou confiées à une ou plusieurs
 VM ; voir le [guide d’exécution distante](remote.fr.md).

@@ -20,7 +20,9 @@ window.api = {
   get_historique: () => fetch('/api/historique').then(r => r.json()),
   get_help: () => fetch('/api/help').then(r => r.json()),
   get_last_error: () => fetch('/api/last-error').then(r => r.json()),
-  poll_log: () => fetch('/api/poll-log').then(r => r.json()),
+  // run, lus : le traitement suivi et le dernier numéro reçu de son journal.
+  poll_log: (run, lus) => fetch('/api/poll-log?' + new URLSearchParams({ run, lus }))
+    .then(r => r.json()),
 
   get_usage: (cfg) => {
     const params = new URLSearchParams();
