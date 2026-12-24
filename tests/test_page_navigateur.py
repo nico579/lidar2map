@@ -7,7 +7,8 @@ un utilisateur (sans navigateur ni icône, dossier d'état jetable, sans
 amorçage), et Playwright (bibliothèque de Microsoft qui pilote un vrai
 Chromium) charge sa page : aucune erreur JavaScript ni réponse en échec,
 bascule FR / EN, panneau Réglages commun (version, case de démarrage
-automatique), aide, historique et parcours des fichiers par le serveur.
+automatique), aide, historique, parcours des fichiers par le serveur, et page
+rechargée pendant un vrai traitement.
 
 Sans Playwright, le test est sauté ; la CI l'installe (job « navigateur »).
 Jumeau de test_page_navigateur.py de gpxsolar.
@@ -25,6 +26,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from nico579_commons import serveweb
 
@@ -51,7 +53,12 @@ class PageLidar2map(unittest.TestCase):
         cls.dossier = tempfile.TemporaryDirectory()
         cls.journal = open(Path(cls.dossier.name) / "serveur.log", "wb")
         depart = port_libre()
-        environnement = dict(os.environ, LIDAR2MAP_HOME=cls.dossier.name, LIDAR2MAP_BOOTSTRAP="none")
+        # Un réseau qui accepte les connexions sans jamais répondre : un
+        # traitement qui télécharge reste en cours aussi longtemps qu'il le faut.
+        cls.reseau = socket.create_server(("127.0.0.1", 0))
+        proxy = "http://127.0.0.1:%d" % cls.reseau.getsockname()[1]
+        environnement = dict(os.environ, LIDAR2MAP_HOME=cls.dossier.name, LIDAR2MAP_BOOTSTRAP="none",
+                             HTTPS_PROXY=proxy, HTTP_PROXY=proxy, NO_PROXY="127.0.0.1,localhost")
         cls.processus = subprocess.Popen(
             [sys.executable, str(RACINE / "lidar2map.py"), "--serve-gui", "--port", str(depart),
              "--no-browser", "--no-tray"],
@@ -88,6 +95,7 @@ class PageLidar2map(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 cls.processus.kill()
                 cls.processus.wait()
+        cls.reseau.close()
         cls.journal.close()
         cls.dossier.cleanup()
 
@@ -98,20 +106,29 @@ class PageLidar2map(unittest.TestCase):
         cls.arreter()
 
     def setUp(self):
+        # Sans l'historique du test précédent, rien ne remplit le formulaire.
+        (Path(self.dossier.name) / "historique.json").unlink(missing_ok=True)
         self.contexte = self.navigateur.new_context(locale="fr-FR", viewport={"width": 1280, "height": 800})
         self.page = self.contexte.new_page()
-        self.erreurs = []
+        self.erreurs, self.alertes = [], []
+        self.contexte.on("dialog", self.noter_alerte)
         self.page.on("pageerror", lambda erreur: self.erreurs.append(str(erreur)))
         self.page.on("console", lambda message: self.erreurs.append(message.text)
                      if message.type == "error" else None)
         self.page.on("response", lambda r: self.erreurs.append(f"HTTP {r.status} {r.url}")
                      if r.status >= 400 else None)
-        self.page.goto(self.adresse)
+        # L'historique est demandé en dernier : la page est alors remplie.
+        with self.page.expect_response("**/api/historique"):
+            self.page.goto(self.adresse)
         expect(self.page.locator("#btn-run")).to_be_visible()
+
+    def noter_alerte(self, alerte):
+        self.alertes.append(alerte.message)
+        alerte.dismiss()
 
     def tearDown(self):
         self.contexte.close()
-        self.assertEqual(self.erreurs, [])
+        self.assertEqual((self.erreurs, self.alertes), ([], []))
 
     def test_la_page_se_charge_et_change_de_langue(self):
         expect(self.page.locator("#btn-run")).to_have_text("▶ Lancer")
@@ -152,6 +169,67 @@ class PageLidar2map(unittest.TestCase):
         expect(self.page.locator("#browse-list > *").first).to_be_visible()
         parcours.get_by_role("button", name="Fermer").click()
         expect(parcours).to_be_hidden()
+
+    def test_le_parcours_remonte_jusqu_aux_lecteurs(self):
+        # Les réponses d'un serveur Windows, quel que soit le système du test.
+        dossiers = {
+            "": {"path": "C:\\", "parent": "lecteurs:", "dirs": ["Users"], "files": []},
+            "lecteurs:": {"path": "", "parent": None, "dirs": ["C:\\", "D:\\"], "files": []},
+            "D:\\": {"path": "D:\\", "parent": "lecteurs:", "dirs": ["cartes"], "files": []},
+            "D:\\cartes": {"path": "D:\\cartes", "parent": "D:\\", "dirs": [], "files": []}}
+        dossiers["C:\\"] = dossiers[""]
+        self.page.route("**/api/browse-dir?*", lambda route: route.fulfill(
+            json=dossiers[parse_qs(urlparse(route.request.url).query).get("path", [""])[0]]))
+        chemin, choisir = self.page.locator("#browse-path"), self.page.locator("#browse-confirm")
+        self.page.locator("#f-dossier + button").click()
+        expect(chemin).to_have_text("C:\\")
+        self.page.locator("#browse-up").click()
+        expect(chemin).to_have_text("Lecteurs")
+        expect(self.page.locator("#browse-up")).to_be_disabled()
+        expect(choisir).to_be_disabled()   # la liste n'est pas un dossier
+        self.page.locator("#browse-list > *", has_text="D:").click()
+        expect(chemin).to_have_text("D:\\")
+        self.page.locator("#browse-list > *", has_text="cartes").click()
+        expect(chemin).to_have_text("D:\\cartes")
+        choisir.click()
+        expect(self.page.locator("#f-dossier")).to_have_value("D:\\cartes")
+
+    def attendre_en_cours(self, page):
+        expect(page.locator("#btn-stop")).to_be_enabled()
+        expect(page.locator("#btn-run")).to_be_disabled()
+        expect(page.locator("#f-nom")).to_be_disabled()
+        # Une ligne écrite par le traitement lui-même, une seule fois.
+        expect(page.locator("#log-content span", has_text="(in progress)")).to_have_count(1, timeout=30_000)
+
+    def test_une_page_rechargee_reprend_le_traitement(self):
+        self.page.locator("label[for=t-scan]").click()
+        self.page.locator("#f-mode").select_option("gps")
+        self.page.locator("#f-gps").fill("44.05,5.05")
+        self.page.locator("#f-largeur-gps").fill("2")
+        self.page.locator("#f-nom").fill("essai")
+        self.page.locator("#btn-run").click()
+        self.attendre_en_cours(self.page)
+        reglages = self.page.evaluate("getConfig()")
+        self.page.reload()
+        self.attendre_en_cours(self.page)
+        self.assertEqual(self.page.evaluate("getConfig()"), reglages)
+        # Un second onglet voit la même chose, sans rien prendre au premier.
+        second = self.contexte.new_page()
+        second.goto(self.adresse)
+        self.attendre_en_cours(second)
+        # L'arrêt est gracieux, donc long : une page rechargée pendant ce
+        # temps, ou un autre onglet, n'y voient pas un échec (aucune alerte).
+        self.page.locator("#btn-stop").click()
+        expect(self.page.locator("#log-status")).to_have_text("⚠ Arrêté")
+        self.page.reload()
+        for page in (self.page, second):
+            expect(page.locator("#log-status")).to_have_text("⚠ Arrêté")
+            expect(page.locator("#btn-run")).to_be_enabled(timeout=30_000)
+            expect(page.locator("#log-status")).to_have_text("⚠ Arrêté")
+        # Rouverte après la fin, la page en montre encore le journal.
+        self.page.reload()
+        expect(self.page.locator("#log-content")).to_contain_text("Terminé (code")
+        expect(self.page.locator("#btn-run")).to_be_enabled()
 
 
 if __name__ == "__main__":

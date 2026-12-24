@@ -33,7 +33,7 @@ const I18N = {
     "btn.help":"❓ Aide", "tip.help":"Aide : modes et paramètres de la ligne de commande.", "help.title":"❓ Aide : ligne de commande", "help.empty":"Aide indisponible.",
     "btn.usage":"📊 Usage", "tip.usage":"Usage disque : tailles des dossiers cache / production / projets (lecture seule).", "usage.title":"📊 Usage disque", "usage.refresh":"↻ Rafraîchir", "usage.open":"ouvrir", "usage.absent":"(absent)", "usage.empty":"Rien à afficher.", "usage.hint":"Lecture seule. Le ménage est manuel : « ouvrir » ce que tu veux vider dans l'explorateur.",
     "btn.remote":"🌐 Accès distant", "tip.remote":"Accès distant (VPN maillé type Tailscale/WireGuard).", "remote.title":"🌐 Accès distant", "remote.hint":"Sur un VPN maillé (Tailscale, WireGuard), indiquez ici l'adresse de cette machine sur ce réseau (ex. 100.x.y.z, donnée par « tailscale ip ») pour y accéder depuis un téléphone. Le serveur écoute alors aussi sur cette adresse, au même port, dès qu'elle existe sur cette machine. Ne faites confiance qu'à cette adresse précise.", "ph.trustedhost":"100.x.y.z", "remote.save":"Enregistrer", "remote.saving":"Enregistrement…", "remote.saved":"Enregistré. Pris en compte immédiatement, sans redémarrage.", "remote.error":"Échec de l'enregistrement.", "remote.listen.actif":"Écoute aussi sur {h}, port {p}.", "remote.listen.attente":"Adresse pas encore présente sur cette machine (VPN arrêté ?) : nouvel essai toutes les 30 s.", "btn.newinst":"➕ Nouvelle instance", "tip.newinst":"Démarre un second serveur lidar2map sur le port suivant, ouvert dans un nouvel onglet, pour lancer un calcul en parallèle. Chaque instance a sa propre icône dans la zone de notification pour l'arrêter.", "newinst.starting":"Démarrage d'une nouvelle instance lidar2map…", "instance.title":"lidar2map est déjà ouvert", "instance.hint":"Une instance tourne déjà et s'affiche dans cet onglet. Pour lancer un calcul en parallèle, démarrez une nouvelle instance (second serveur).", "instance.keep":"Continuer avec cette instance", "instance.new":"➕ Nouvelle instance",
-    "browse.title.dir":"📁 Choisir un dossier", "browse.title.file":"📄 Choisir un fichier", "browse.choose":"Choisir ce dossier", "browse.select":"Valider la sélection", "browse.empty":"(dossier vide)", "browse.selected":"sélectionné(s) :",
+    "browse.title.dir":"📁 Choisir un dossier", "browse.title.file":"📄 Choisir un fichier", "browse.choose":"Choisir ce dossier", "browse.select":"Valider la sélection", "browse.empty":"(dossier vide)", "browse.selected":"sélectionné(s) :", "browse.drives":"Lecteurs",
     "tip.projlist":"Projets existants (remplit le champ Nom)",
     "proj.pick":"↻ projet existant…",
     // Projet
@@ -200,7 +200,7 @@ const I18N = {
     "btn.help":"❓ Help", "tip.help":"Help: command-line modes and parameters.", "help.title":"❓ Help: command line", "help.empty":"Help unavailable.",
     "btn.usage":"📊 Usage", "tip.usage":"Disk usage: cache / production / project folder sizes (read-only).", "usage.title":"📊 Disk usage", "usage.refresh":"↻ Refresh", "usage.open":"open", "usage.absent":"(missing)", "usage.empty":"Nothing to show.", "usage.hint":"Read-only. Cleanup is manual: 'open' whatever you want to empty in the file explorer.",
     "btn.remote":"🌐 Remote access", "tip.remote":"Remote access (mesh VPN like Tailscale/WireGuard).", "remote.title":"🌐 Remote access", "remote.hint":"On a mesh VPN (Tailscale, WireGuard), enter this machine's address on that network here (e.g. 100.x.y.z, from 'tailscale ip') to reach it from a phone. The server then also listens on that address, on the same port, as soon as it exists on this machine. Only that exact address is trusted.", "ph.trustedhost":"100.x.y.z", "remote.save":"Save", "remote.saving":"Saving…", "remote.saved":"Saved. Takes effect immediately, no restart needed.", "remote.error":"Failed to save.", "remote.listen.actif":"Also listening on {h}, port {p}.", "remote.listen.attente":"Address not present on this machine yet (VPN down?): retrying every 30 s.", "btn.newinst":"➕ New instance", "tip.newinst":"Starts a second lidar2map server on the next port, opened in a new tab, to run a job in parallel. Each instance has its own system tray icon to stop it.", "newinst.starting":"Starting a new lidar2map instance…", "instance.title":"lidar2map is already open", "instance.hint":"An instance is already running and is shown in this tab. To run a job in parallel, start a new instance (second server).", "instance.keep":"Continue with this instance", "instance.new":"➕ New instance",
-    "browse.title.dir":"📁 Choose a folder", "browse.title.file":"📄 Choose a file", "browse.choose":"Choose this folder", "browse.select":"Confirm selection", "browse.empty":"(empty folder)", "browse.selected":"selected:",
+    "browse.title.dir":"📁 Choose a folder", "browse.title.file":"📄 Choose a file", "browse.choose":"Choose this folder", "browse.select":"Confirm selection", "browse.empty":"(empty folder)", "browse.selected":"selected:", "browse.drives":"Drives",
     "tip.projlist":"Existing projects (fills the Name field)",
     "proj.pick":"↻ existing project…",
     "sec.projet":"Project", "f.name":"Name *", "f.outdir":"Output folder",
@@ -697,6 +697,9 @@ async function initAsync() {
     // focus ne se met pas à jour avec les options ajoutées après coup).
     refreshProjets();
     document.getElementById('f-apikey').value = d.apikey_def || '';
+    // Ce que le serveur a gardé du dernier traitement. Lu avant l'historique :
+    // s'il s'est terminé sans page pour le suivre, cet appel en complète l'entrée.
+    const suivi = await api.poll_log('', 0);
     // Charger l'historique via appel dédié
     api.get_historique().then(hist => {
       if (hist && hist.length) {
@@ -710,7 +713,8 @@ async function initAsync() {
                      || hist[0];
         if (last && last.params) loadConfig(last.params);
       }
-    }).catch(e => console.error('get_historique init error:', e));
+    }).catch(e => console.error('get_historique init error:', e))
+      .then(() => retrouverTraitement(suivi));
     verifierInstanceDejaOuverte();
   } catch(e) {
     console.error('initAsync error:', e);
@@ -2524,6 +2528,7 @@ window.addEventListener('keydown', e => {
 let _browseState = null;   // {mode:'dir'|'file', multiple, exts, kind, path, selection, resolve}
 
 function _browseCheminEnfant(base, nom) {
+  if (!base) return nom;   // un lecteur de Windows est déjà un chemin entier
   const sep = base.includes('\\') && !base.includes('/') ? '\\' : '/';
   return base.endsWith(sep) ? base + nom : base + sep + nom;
 }
@@ -2535,8 +2540,10 @@ function _browseMajSelection() {
 
 function _browseRender(data) {
   _browseState.path = data.path;
-  document.getElementById('browse-path').textContent = data.path;
+  document.getElementById('browse-path').textContent = data.path || t('browse.drives');
   document.getElementById('browse-up').disabled = !data.parent;
+  // La liste des lecteurs n'est pas un dossier que l'on puisse choisir.
+  document.getElementById('browse-confirm').disabled = _browseState.mode === 'dir' && !data.path;
   const liste = document.getElementById('browse-list');
   liste.innerHTML = '';
   if (!data.dirs.length && !data.files.length) {
@@ -2809,7 +2816,9 @@ function renderFile() {
 // poll_log signale la fin. silent=true (mode file) supprime l'alerte bloquante
 // d'échec et l'ouverture du dossier (sinon la file se figerait sur un OK à
 // cliquer) ; le récap se fait alors en fin de file.
-function executerCfg(cfg, silent) {
+// enCours : un traitement que le serveur mène déjà (réponse de poll_log) ;
+// rien n'est lancé, la page en prend la suite.
+function executerCfg(cfg, silent, enCours) {
   return new Promise(resolve => {
     cfgEnCours = cfg;
     viderLog();
@@ -2817,15 +2826,15 @@ function executerCfg(cfg, silent) {
     setLogProgress(0, '');
     // try/catch via .catch : si le pont rejette (serveur arrêté, réseau
     // coupé), la promesse doit quand même se résoudre, sinon la file se fige.
-    Promise.resolve(api.launch(cfg)).then(res => {
+    Promise.resolve(enCours || api.launch(cfg)).then(res => {
       if (!res || res.error) {
         const msg = (res && res.error) || t('apiunavail');
         if (!silent) alert(msg); else ajouterLigneLog('\n✗ ' + msg + '\n', 'err');
         resolve({code: -1});
         return;
       }
-      document.getElementById('footer-status').textContent =
-        '▶ ' + (res.cmd || '').split(' ').slice(-3).join(' ') + '…';
+      if (res.cmd) document.getElementById('footer-status').textContent =
+        '▶ ' + res.cmd.split(' ').slice(-3).join(' ') + '…';
       // Sondage SÉQUENTIEL (setTimeout relancé après chaque réponse), pas
       // setInterval : un callback async sous setInterval se chevauchait dès
       // qu'une réponse dépassait 250 ms (machine chargée, VM) — lignes de
@@ -2835,11 +2844,13 @@ function executerCfg(cfg, silent) {
       // file figés sur « En cours ». Quelques échecs consécutifs sont tolérés
       // (coupure brève), puis le run est rendu en erreur.
       let echecsPoll = 0;
+      let run = res.run, lus = 0;
       const sonder = async () => {
         let r;
         try {
-          r = await api.poll_log();
+          r = await api.poll_log(run, lus);
           if (!r || r.error) throw new Error((r && r.error) || 'poll_log');
+          ({run, lus} = r);
           echecsPoll = 0;
         } catch (e) {
           if (++echecsPoll < 20) { polling = setTimeout(sonder, 1000); return; }
@@ -2872,6 +2883,8 @@ function executerCfg(cfg, silent) {
           });
           if (r.items.length) finaliserLog();
         }
+        // Arrêt demandé avant un rechargement, ou depuis une autre page.
+        if (r.stopping && !arretDemande) { arretDemande = true; afficherArret(); }
         if (r.done) {
           polling = null;
           setLogProgress(100, r.code === 0 ? 'ok' : 'err');
@@ -2927,14 +2940,35 @@ async function lancer() {
   const pending = fileAttente.filter(it => it.status === 'pending').length;
   if (pending) return lancerFile();
   const cfg = validerFormulaire();
-  if (!cfg) return;
+  if (cfg) await executerSeul(cfg);
+}
+
+// Un traitement hors de la file (enCours : voir executerCfg).
+async function executerSeul(cfg, enCours) {
   arretDemande = false;
   document.getElementById('btn-run').disabled = true;
   document.getElementById('btn-stop').disabled = false;
   document.getElementById('footer-status').textContent = t('running');
   setFormLocked(true);
-  await executerCfg(cfg, false);
+  await executerCfg(cfg, false, enCours);
   btnReset();
+}
+
+// Page rechargée ou rouverte : le serveur n'a rien perdu. Si son traitement
+// tourne encore, la page en reprend le suivi et les réglages, comme si elle
+// l'avait lancé ; sinon elle en remontre le journal. La file d'attente, elle,
+// n'était que dans la page : elle ne revient pas.
+function retrouverTraitement(suivi) {
+  if (cfgEnCours) return;   // lancé d'ici, avant la fin du chargement
+  if (suivi.running) {
+    loadConfig(suivi.cfg);
+    executerSeul(suivi.cfg, suivi);
+    return;
+  }
+  suivi.items.forEach(item => {
+    if (item.line !== undefined) ajouterLigneLog(item.line, item.tag || 'ok', true);
+  });
+  finaliserLog();
 }
 
 // Traite la file en série (un job à la fois, même moteur que « Lancer »).
@@ -3007,6 +3041,10 @@ async function arreter() {
   if (stopRemote && result && result.ok === false) {
     alert(tf('remote.stop.error', {msg: result.error || t('del.unknown')}));
   }
+  afficherArret();
+}
+
+function afficherArret() {
   document.getElementById('footer-status').textContent = t('stopped');
   document.getElementById('log-status').textContent = t('stopped');
 }

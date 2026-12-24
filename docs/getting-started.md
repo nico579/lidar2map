@@ -161,9 +161,10 @@ language toggle.
 
 By default the server listens only on this computer (`127.0.0.1`) and accepts
 requests only from it, plus the trusted host if you set one (see 2.5); there
-is no account or password. Closing the browser tab
+is no account or password. Closing or reloading the browser tab
 stops neither the server nor a running job: reopen the page from the tray icon
-or at the same address.
+or at the same address, and it picks the job up again, with its log and its
+Stop button.
 
 ### 2.2. Configure the first job
 
@@ -272,7 +273,8 @@ chunks so a later run can resume them instead of starting again.
 
 `＋ Queue` stores several configured areas. `Run queue` processes them
 unattended, and a failed item does not prevent the following items from
-running.
+running. The queue lives in the page: after a reload, the job in progress is
+picked up again, but the items still waiting have to be added again.
 
 Large areas can also be split into chunks or delegated to one or several VMs;
 see the [remote execution guide](remote.md).

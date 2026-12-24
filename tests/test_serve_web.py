@@ -157,6 +157,7 @@ class RoutesLectureSeuleTests(unittest.TestCase):
                 "help": self.api.get_help,
                 "projets": self.api.get_projets,
                 "browse-dir": L2M._api_browse_dir,
+                "poll-log": self.api.poll_log,
                 "autocomplete-ville": self.api.autocomplete_ville,
             },
             post_routes={
@@ -299,6 +300,17 @@ class RoutesLectureSeuleTests(unittest.TestCase):
         status, body = self._get("/api/projets")
         self.assertEqual(status, 200)
         self.assertIsInstance(json.loads(body), list)
+
+    def test_api_poll_log_rend_la_suite_du_journal(self):
+        self.api._journal.commencer("un")
+        for ligne in "abc":
+            self.api._journal.put({"line": ligne})
+        for requete, attendu in (("?run=un&lus=2", "c"), ("?run=un&lus=3", ""),
+                                 ("", "abc"), ("?run=autre&lus=2", "abc"),
+                                 ("?run=un&lus=-1", "abc"), ("?run=un&lus=x", "abc")):
+            with self.subTest(requete=requete):
+                _, corps = self._get("/api/poll-log" + requete)
+                self.assertEqual("".join(e["line"] for e in json.loads(corps)["items"]), attendu)
 
     def test_api_browse_dir_liste_de_vrais_sous_dossiers(self):
         status, body = self._get(f"/api/browse-dir?path={ROOT}")
@@ -529,29 +541,27 @@ class ApiEtatRunTests(unittest.TestCase):
 
     def test_poll_log_ne_signale_pas_la_fin_avant_les_dernieres_lignes(self):
         # Simule le thread lecteur qui publie sa dernière ligne puis
-        # _done=True PILE entre la vidange de la file et la lecture de _done.
-        import queue as _queue
+        # _done=True PILE entre la lecture du journal et celle de _done.
         api = L2M.Api()
         api._hist_saved = True
 
-        class _FileQuiFinit(_queue.Queue):
+        class _JournalQuiFinit(L2M.JournalDuTraitement):
             fini = False
 
-            def get_nowait(self):
-                try:
-                    return super().get_nowait()
-                except _queue.Empty:
-                    if not self.fini:
-                        self.fini = True
-                        self.put({"line": "✓ Terminé (code 0)\n", "tag": "ok"})
-                        api._retcode = 0
-                        api._done = True
-                    raise
+            def suite(self, run="", lus=0):
+                reponse = super().suite(run, lus)
+                if not self.fini:
+                    self.fini = True
+                    self.put({"line": "✓ Terminé (code 0)\n", "tag": "ok"})
+                    api._retcode = 0
+                    api._done = True
+                return reponse
 
-        api._log_queue = _FileQuiFinit()
-        lignes = []
+        api._journal = _JournalQuiFinit()
+        lignes, run, lus = [], "", 0
         for _ in range(3):
-            r = api.poll_log()
+            r = api.poll_log(run, lus)
+            run, lus = r["run"], r["lus"]
             lignes += [it.get("line") for it in r["items"]]
             if r["done"]:
                 break
@@ -582,6 +592,98 @@ class ApiEtatRunTests(unittest.TestCase):
             relance.commande(fige=False, executable="/usr/bin/python3",
                              argv=["lidar2map.py", "--serve-gui"]),
             ["/usr/bin/python3", "lidar2map.py", "--serve-gui"])
+
+
+class JournalDuTraitementTests(unittest.TestCase):
+    """Le journal gardé par le serveur : chaque page le lit à son rythme."""
+
+    def setUp(self):
+        self.journal = L2M.JournalDuTraitement()
+        self.journal.commencer("un")
+
+    def _lus(self, run="", lus=0):
+        return [e.get("line", e.get("pct")) for e in self.journal.suite(run, lus)["items"]]
+
+    def test_une_page_recoit_la_suite_et_une_page_rechargee_recoit_tout(self):
+        for ligne in "abc":
+            self.journal.put({"line": ligne})
+        lus = self.journal.suite()["lus"]
+        self.journal.put({"line": "d"})
+        self.assertEqual(self._lus("un", lus), ["d"])
+        self.assertEqual(self._lus(), ["a", "b", "c", "d"])
+
+    def test_un_nouveau_traitement_se_lit_depuis_son_debut(self):
+        self.journal.put({"line": "a"})
+        self.journal.commencer("deux")
+        self.journal.put({"line": "z"})
+        self.assertEqual(self._lus("un", 1), ["z"])
+
+    def test_une_progression_remplace_la_precedente(self):
+        self.journal.put({"line": "début"})
+        for pct in range(100):
+            self.journal.put({"pct": pct, "label": f"{pct}%"})
+        self.assertEqual(self._lus("un", 40), [99])   # une page restée à 38 %
+        self.journal.put({"line": "fin"})
+        self.assertEqual(self._lus(), ["début", 99, "fin"])
+
+    def test_le_journal_garde_autant_que_le_panneau_de_la_page(self):
+        taille = L2M.JournalDuTraitement.TAILLE
+        for numero in range(taille + 10):
+            self.journal.put({"line": numero})
+        self.assertEqual(self._lus(), list(range(10, taille + 10)))
+        self.assertEqual(self._lus("un", taille + 8), [taille + 8, taille + 9])
+        script = (ROOT / "gui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn(f"c.children.length > {taille}", script)
+
+
+class SuiviParPlusieursPagesTests(unittest.TestCase):
+    """Un vrai processus enfant, suivi par une page et retrouvé par une autre."""
+
+    def setUp(self):
+        dossier = tempfile.TemporaryDirectory()
+        self.addCleanup(dossier.cleanup)
+        self.historique = Path(dossier.name) / "historique.json"
+        isole = mock.patch.object(L2M, "_HISTORIQUE_PATH", self.historique)
+        isole.start()
+        self.addCleanup(isole.stop)
+        self.api = L2M.Api()
+
+    def _lancer(self, programme, **cfg):
+        with mock.patch.object(self.api, "_build_cmd",
+                               return_value=[sys.executable, "-c", programme]):
+            reponse = self.api.launch({"type": "lidar", "nom": "essai", **cfg})
+        self.addCleanup(self.api._process.stdout.close)
+        return reponse
+
+    def test_une_page_ouverte_apres_la_fin_retrouve_le_journal(self):
+        run = self._lancer("print('bonjour')", lidar_apikey="secret")["run"]
+        self.api._reader_t.join(30)
+        premiere, seconde = self.api.poll_log(run, 0), self.api.poll_log()
+        for page in (premiere, seconde):
+            self.assertEqual((page["run"], page["done"], page["running"], page["code"]),
+                             (run, True, False, 0))
+            texte = "".join(e.get("line", "") for e in page["items"])
+            self.assertIn("bonjour", texte)
+            self.assertEqual(texte.count("History saved"), 1)
+        # Le dossier de sortie ne s'ouvre qu'une fois, même avec deux onglets.
+        self.assertTrue(premiere["result_dir"])
+        self.assertIsNone(seconde["result_dir"])
+        # Les réglages ne vont qu'à la page qui ignore ce traitement, sans la clé.
+        self.assertNotIn("cfg", premiere)
+        self.assertEqual(seconde["cfg"], {"type": "lidar", "nom": "essai"})
+        self.assertEqual(len(json.loads(self.historique.read_text(encoding="utf-8"))), 1)
+
+    def test_un_traitement_en_cours_et_son_arret_se_disent_a_toute_page(self):
+        rien = self.api.poll_log()
+        self.assertEqual((rien["run"], rien["running"], rien["items"]), ("", False, []))
+        self._lancer("import time; time.sleep(30)")
+        etat = self.api.poll_log()
+        self.assertEqual((etat["running"], etat["stopping"]), (True, False))
+        self.api.stop()
+        self.assertTrue(self.api.poll_log()["stopping"])
+        self.api._reader_t.join(30)
+        etat = self.api.poll_log()
+        self.assertEqual((etat["running"], etat["stopping"], etat["done"]), (False, True, True))
 
 
 class UsageEtPartageTests(unittest.TestCase):
@@ -757,10 +859,16 @@ class BrowseDirTests(unittest.TestCase):
         data = L2M._api_browse_dir("Z:\\ce\\chemin\\n_existe\\pas\\du\\tout")
         self.assertTrue(Path(data["path"]).is_dir())
 
-    def test_parent_est_none_a_la_racine_du_disque(self):
-        racine = Path(ROOT.anchor)
-        data = L2M._api_browse_dir(str(racine))
-        self.assertIsNone(data["parent"])
+    def test_la_racine_du_disque_mene_aux_lecteurs_sous_windows(self):
+        for windows, parent in ((True, L2M.LECTEURS), (False, None)):
+            with self.subTest(windows=windows), mock.patch.object(L2M, "WINDOWS", windows):
+                self.assertEqual(L2M._api_browse_dir(ROOT.anchor)["parent"], parent)
+
+    @unittest.skipUnless(os.name == "nt", "lecteurs de Windows")
+    def test_la_liste_des_lecteurs(self):
+        data = L2M._api_browse_dir(L2M.LECTEURS)
+        self.assertEqual((data["path"], data["parent"], data["files"]), ("", None, []))
+        self.assertIn(ROOT.anchor, data["dirs"])
 
 
 class InstanceExistanteTests(unittest.TestCase):
