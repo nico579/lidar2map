@@ -2048,6 +2048,9 @@ function loadConfig(cfg) {
   const s  = (id, val) => { const el = document.getElementById(id);
     if (!el || val === undefined || val === null) return;
     if (el.type === 'checkbox') el.checked = !!val; else el.value = val; };
+  // L'historique masque les clés d'API (_sauver_historique) : « *** » n'en est
+  // pas une, le champ garde la sienne.
+  const sCle = (id, val) => { if (val !== '***') s(id, val); };
   const sr = (name, val) => { const r = document.querySelector(`input[name=${name}][value="${val}"]`);
     if (r) r.checked = true; };
 
@@ -2182,11 +2185,11 @@ function loadConfig(cfg) {
   s('f-min-free-s',  cfg.min_free_gb);
 
   // Clé API LiDAR (us-3dep) — persistée séparément de l'IGN scan
-  s('f-lidar-apikey',   cfg.lidar_apikey);
+  sCle('f-lidar-apikey', cfg.lidar_apikey);
 
   // Scan IGN raster
   s('f-couche',         cfg.couche);
-  s('f-apikey',         cfg.apikey);
+  sCle('f-apikey',      cfg.apikey);
   s('f-tel-s',          cfg.tel_s !== undefined ? cfg.tel_s : true);
   s('f-workers-s',      cfg.workers_s);
   s('f-ecraser-tel-s',  cfg.ecraser_tel_s);
