@@ -17,6 +17,7 @@ Jumeau de test_page_navigateur.py de gpxsolar.
     python -m playwright install chromium
     python tests/test_page_navigateur.py
 """
+import json
 import os
 import re
 import socket
@@ -193,6 +194,25 @@ class PageLidar2map(unittest.TestCase):
         expect(chemin).to_have_text("D:\\cartes")
         choisir.click()
         expect(self.page.locator("#f-dossier")).to_have_value("D:\\cartes")
+
+    def test_l_historique_masque_ne_remplace_pas_une_cle(self):
+        champs = self.page.locator("#f-apikey"), self.page.locator("#f-lidar-apikey")
+        masque = {"type": "scan", "nom": "essai", "apikey": "***", "lidar_apikey": "***"}
+        # Rappelé pendant que la page est ouverte (fin d'un traitement, historique).
+        self.page.evaluate("""cfg => {
+            document.getElementById('f-apikey').value = 'cle-ign';
+            document.getElementById('f-lidar-apikey').value = 'cle-lidar';
+            loadConfig(cfg); }""", masque)
+        expect(self.page.locator("#f-nom")).to_have_value("essai")
+        for champ, cle in zip(champs, ("cle-ign", "cle-lidar")):
+            expect(champ).to_have_value(cle)
+        # Rappelé à l'ouverture de la page.
+        (Path(self.dossier.name) / "historique.json").write_text(json.dumps(
+            [{"id": "1", "statut": "ok", "type": "scan", "nom": "essai", "params": masque}]), encoding="utf-8")
+        self.page.reload()
+        expect(self.page.locator("#f-nom")).to_have_value("essai")
+        for champ in champs:
+            expect(champ).not_to_have_value("***")
 
     def attendre_en_cours(self, page):
         expect(page.locator("#btn-stop")).to_be_enabled()
