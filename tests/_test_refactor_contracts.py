@@ -9177,6 +9177,7 @@ class OsmosisRuntimeContractTests(unittest.TestCase):
                     safe_zip_extractall=L._safe_zip_extractall,
                     promouvoir=osm_runtime.promouvoir_dossier,
                     trouver_binaire=osm_runtime.bin_outil,
+                    sha256=hashlib.sha256(payload).hexdigest(),
                     urlretrieve=retrieve,
                 )
             installed = old / "osmosis-0.49.2" / "bin" / "osmosis"
@@ -9207,6 +9208,7 @@ class OsmosisRuntimeContractTests(unittest.TestCase):
                     safe_zip_extractall=L._safe_zip_extractall,
                     promouvoir=osm_runtime.promouvoir_dossier,
                     trouver_binaire=osm_runtime.bin_outil,
+                    sha256=hashlib.sha256(b"not a zip").hexdigest(),
                     urlretrieve=retrieve,
                 )
                 with contextlib.redirect_stdout(io.StringIO()):
@@ -9475,6 +9477,7 @@ class OsmosisRuntimeContractTests(unittest.TestCase):
                         frozen=False,
                         home_dir=home,
                         chemin_part=self._part_path,
+                        sha256=hashlib.sha256(b"complete jar").hexdigest(),
                         urlretrieve=retrieve,
                     )
                 )
@@ -9508,6 +9511,7 @@ class OsmosisRuntimeContractTests(unittest.TestCase):
                     frozen=False,
                     home_dir=home,
                     chemin_part=self._part_path,
+                    sha256=hashlib.sha256(b"staging").hexdigest(),
                     urlretrieve=retrieve,
                     remplacer=replace,
                 )
@@ -9522,6 +9526,28 @@ class OsmosisRuntimeContractTests(unittest.TestCase):
                 else:
                     self.assertFalse(jar.exists())
                 self.assertFalse(list(plugins.glob("*.part")))
+
+    def test_osmosis_et_mapwriter_d_une_autre_empreinte_sont_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            # Une archive valide, mais qui n'est pas celle que l'on attend.
+            payload = self._zip_bytes(home, {"osmosis-0.49.2/bin/osmosis": "autre"})
+
+            def retrieve(_url, destination, reporthook):
+                Path(destination).write_bytes(payload)
+
+            sortie, extraire = io.StringIO(), mock.Mock()
+            with contextlib.redirect_stdout(sortie):
+                self.assertIsNone(osm_runtime.telecharger_osmosis_local(
+                    lidar2map_home=home, windows=False, chemin_part=self._part_path,
+                    safe_zip_extractall=extraire, promouvoir=osm_runtime.promouvoir_dossier,
+                    trouver_binaire=osm_runtime.bin_outil, urlretrieve=retrieve))
+                self.assertFalse(osm_runtime.verifier_mapwriter(
+                    frozen=False, home_dir=home, chemin_part=self._part_path,
+                    urlretrieve=retrieve))
+            self.assertEqual(sortie.getvalue().count("unexpected SHA-256"), 2)
+            extraire.assert_not_called()
+            self.assertEqual([p.name for p in home.rglob("*") if p.is_file()], ["fixture.zip"])
 
     def test_tool_orchestrator_attempts_every_tool_and_reports_each_status(self):
         events = []

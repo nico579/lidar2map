@@ -34,6 +34,10 @@ MAPWRITER_URL = (
     "https://repo1.maven.org/maven2/org/mapsforge/mapsforge-map-writer/"
     f"{MAPWRITER_VERSION}/{MAPWRITER_JAR}"
 )
+# Empreintes des archives téléchargées, à changer avec leur version (voir
+# JRE_SHA256, plus bas).
+MAPWRITER_SHA256 = "c132d97d492707b30f2bf0c594ce9009eac9a8bde4e6be8ad97a005a506f4b68"
+OSMOSIS_SHA256 = "6950f1dfdbe4337ad193b0501309351426c403fab770061c9ddca9a28aefc26d"
 
 
 # Java embarqué : une version précise et l'empreinte de chaque archive, et non
@@ -48,6 +52,13 @@ JRE_SHA256 = {
     ("mac", "x64"): "10cee6ba4cd83fd4613a3f0bb3ef9dddd68c68d5f3ccfcc7e456707c9e1eafe0",
     ("mac", "aarch64"): "848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260",
 }
+
+
+def verifier_empreinte(chemin, attendue):
+    """Lève ValueError si le fichier n'a pas le SHA-256 attendu."""
+    obtenue = hashlib.sha256(Path(chemin).read_bytes()).hexdigest()
+    if obtenue != attendue:
+        raise ValueError(f"unexpected SHA-256 {obtenue}, expected {attendue}")
 
 
 def bin_outil(racine, pattern):
@@ -145,6 +156,7 @@ def telecharger_osmosis_local(
     safe_zip_extractall,
     promouvoir,
     trouver_binaire,
+    sha256=OSMOSIS_SHA256,
     urlretrieve=urllib.request.urlretrieve,
     remplacer=os.replace,
     rmtree=shutil.rmtree,
@@ -183,6 +195,7 @@ def telecharger_osmosis_local(
                 )
 
         urlretrieve(url, zip_part, reporthook=_prog)
+        verifier_empreinte(zip_part, sha256)
         remplacer(zip_part, zip_path)
         print("  100%")
         print("  Extraction osmosis...", flush=True)
@@ -400,6 +413,7 @@ def verifier_mapwriter(
     chemin_part,
     jar_name=MAPWRITER_JAR,
     url=MAPWRITER_URL,
+    sha256=MAPWRITER_SHA256,
     urlretrieve=urllib.request.urlretrieve,
     remplacer=os.replace,
 ):
@@ -430,9 +444,10 @@ def verifier_mapwriter(
                 )
 
         urlretrieve(url, tmp_jar, reporthook=_prog)
+        verifier_empreinte(tmp_jar, sha256)
         print("  100%")
         remplacer(tmp_jar, jar_path)
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError) as exc:
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError) as exc:
         print(f"  ERROR downloading mapwriter: {type(exc).__name__}: {exc}")
         print(f"  Download manually:\n    {url}")
         print(f"  and copy it into:\n    {plugins_dir}")
