@@ -7,6 +7,7 @@ utiles d'un processus Osmosis et nettoie ses index temporaires orphelins.
 
 from collections import deque
 from pathlib import Path
+import hashlib
 import os
 import shutil
 import stat
@@ -33,6 +34,20 @@ MAPWRITER_URL = (
     "https://repo1.maven.org/maven2/org/mapsforge/mapsforge-map-writer/"
     f"{MAPWRITER_VERSION}/{MAPWRITER_JAR}"
 )
+
+
+# Java embarqué : une version précise et l'empreinte de chaque archive, et non
+# « la dernière » sans contrôle, qu'un compte compromis chez l'éditeur pourrait
+# remplacer (incident d'Adoptium, 24 décembre 2026). Pour changer de version :
+# JRE_VERSION, puis les empreintes publiées à côté des archives (.sha256.txt).
+JRE_VERSION = "21.0.13.1+2"
+JRE_SHA256 = {
+    ("windows", "x64"): "e15ee1e54a5a3b38027a09cedfa87bc3348d7dd3ce50866dd3d9671d7fffc6c1",
+    ("linux", "x64"): "18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0",
+    ("linux", "aarch64"): "52bc58323d9266538a6361a3cf8365fc1186dd9510d7f33f623681c4aabb7e72",
+    ("mac", "x64"): "10cee6ba4cd83fd4613a3f0bb3ef9dddd68c68d5f3ccfcc7e456707c9e1eafe0",
+    ("mac", "aarch64"): "848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260",
+}
 
 
 def bin_outil(racine, pattern):
@@ -240,9 +255,14 @@ def telecharger_jre_local(
         os_str, ext, java_bin = "linux", "tar.gz", "bin/java"
     machine = platform_machine().lower()
     arch_str = "aarch64" if machine in ("arm64", "aarch64") else "x64"
+    attendue = JRE_SHA256.get((os_str, arch_str))
+    if attendue is None:
+        print(f"  ERROR: no JRE for {os_str}/{arch_str}")
+        return None
     url = (
-        "https://api.adoptium.net/v3/binary/latest/21/ga/"
-        f"{os_str}/{arch_str}/jre/hotspot/normal/eclipse"
+        "https://github.com/adoptium/temurin21-binaries/releases/download/"
+        f"jdk-{JRE_VERSION.replace('+', '%2B')}/OpenJDK21U-jre_{arch_str}_{os_str}"
+        f"_hotspot_{JRE_VERSION.replace('+', '_')}.{ext}"
     )
 
     archive = tmp_dir / f"jre.{ext}"
@@ -250,7 +270,7 @@ def telecharger_jre_local(
     tmp_dir.mkdir(parents=True, exist_ok=True)
     print(f"  URL  : {url}")
     print(
-        f"  Downloading JRE Temurin 21 ({os_str}/{arch_str}, ~50 MB)...",
+        f"  Downloading JRE Temurin {JRE_VERSION} ({os_str}/{arch_str}, ~50 MB)...",
         flush=True,
     )
     try:
@@ -265,12 +285,14 @@ def telecharger_jre_local(
         with urlopen(req2, timeout=120) as response2:
             total = int(response2.headers.get("Content-Length", 0))
             downloaded = 0
+            empreinte = hashlib.sha256()
             with open(archive_part, "wb") as output:
                 while True:
                     buf = response2.read(65536)
                     if not buf:
                         break
                     output.write(buf)
+                    empreinte.update(buf)
                     downloaded += len(buf)
                     if total > 0:
                         pct = min(downloaded * 100 // total, 100)
@@ -284,6 +306,12 @@ def telecharger_jre_local(
     except BaseException:
         rmtree(tmp_dir, ignore_errors=True)
         raise
+
+    if empreinte.hexdigest() != attendue:
+        print(f"  ERROR: JRE rejected, unexpected SHA-256 {empreinte.hexdigest()}")
+        print(f"         expected {attendue}")
+        rmtree(tmp_dir, ignore_errors=True)
+        return None
 
     print("  Extraction JRE...", flush=True)
     try:

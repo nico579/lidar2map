@@ -9247,7 +9247,7 @@ class OsmosisRuntimeContractTests(unittest.TestCase):
             responses = iter(
                 (Response("https://final.invalid/jre"), Response("unused", payload))
             )
-            with contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(osm_runtime.JRE_SHA256, {("windows", "x64"): hashlib.sha256(payload).hexdigest()}):
                 result = osm_runtime.telecharger_jre_local(
                     lidar2map_home=home,
                     windows=True,
@@ -9297,6 +9297,7 @@ class OsmosisRuntimeContractTests(unittest.TestCase):
                     else Response("unused", b"not a zip")
                 )
                 responses = iter((Response("https://final.invalid/jre"), second))
+                connue = {("windows", "x64"): hashlib.sha256(b"not a zip").hexdigest()}
                 kwargs = dict(
                     lidar2map_home=home,
                     windows=True,
@@ -9308,7 +9309,7 @@ class OsmosisRuntimeContractTests(unittest.TestCase):
                     request=lambda url, headers: (url, headers),
                     urlopen=lambda _request, timeout: next(responses),
                 )
-                with contextlib.redirect_stdout(io.StringIO()):
+                with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(osm_runtime.JRE_SHA256, connue):
                     if failure == "interrupt":
                         with self.assertRaises(KeyboardInterrupt):
                             osm_runtime.telecharger_jre_local(**kwargs)
@@ -9347,7 +9348,7 @@ class OsmosisRuntimeContractTests(unittest.TestCase):
                     Response("unused", malicious.getvalue()),
                 )
             )
-            with contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(osm_runtime.JRE_SHA256, {("linux", "x64"): hashlib.sha256(malicious.getvalue()).hexdigest()}):
                 result = osm_runtime.telecharger_jre_local(
                     lidar2map_home=home,
                     windows=False,
@@ -9362,6 +9363,40 @@ class OsmosisRuntimeContractTests(unittest.TestCase):
             self.assertIsNone(result)
             self.assertFalse((home.parent / "escape").exists())
             self.assertFalse((home / "jre").exists())
+            self.assertFalse(list(home.glob("jre.*.part")))
+
+    def test_jre_d_une_autre_empreinte_est_refuse_avant_extraction(self):
+        class Response(io.BytesIO):
+            url, headers = "https://final.invalid/jre", {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            ancien = home / "jre" / "ancien.txt"
+            ancien.parent.mkdir()
+            ancien.write_text("ancien", encoding="utf-8")
+            # Une archive valide, mais qui n'est pas celle que l'on attend.
+            payload = self._zip_bytes(home, {"jdk-21-jre/bin/java.exe": "autre"})
+            demandes, sortie, extraire = [], io.StringIO(), mock.Mock()
+
+            def installer(machine):
+                with contextlib.redirect_stdout(sortie):
+                    return osm_runtime.telecharger_jre_local(
+                        lidar2map_home=home, windows=True,
+                        platform_system=lambda: "Windows", platform_machine=lambda: machine,
+                        chemin_part=self._part_path, safe_zip_extractall=extraire,
+                        promouvoir=osm_runtime.promouvoir_dossier,
+                        request=lambda url, headers: demandes.append(url),
+                        urlopen=lambda _request, timeout: Response(payload))
+
+            self.assertIsNone(installer("AMD64"))
+            self.assertIn("unexpected SHA-256", sortie.getvalue())
+            self.assertIn(f"/jdk-{osm_runtime.JRE_VERSION.replace('+', '%2B')}/", demandes[0])
+            # Aucune empreinte connue : rien n'est même demandé.
+            demandes.clear()
+            self.assertIsNone(installer("ARM64"))
+            self.assertEqual(demandes, [])
+            extraire.assert_not_called()
+            self.assertTrue(ancien.exists())
             self.assertFalse(list(home.glob("jre.*.part")))
 
     def test_install_facades_inject_current_network_and_atomic_seams(self):
